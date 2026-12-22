@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import io
 import json
 import os
+import random
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -139,3 +141,30 @@ def test_key_json_round_trips(alice: restic.Repository) -> None:
     assert restic.Key.from_json(alice.key.to_json()) == alice.key
     with pytest.raises(restic.ResticError):
         restic.Key.from_json({"encrypt": "AAAA"})
+
+
+def test_blob_reader_reads_any_range_of_a_file(alice: restic.Repository, fixture_info: dict[str, Any]) -> None:
+    staging = Path(fixture_info["repos"]["alice"]).parent / "alice-work" / "staging"
+    node = max(alice.walk(alice.snapshots()[-1].tree), key=lambda n: n.size)
+    original = Path("/", *node.parts).read_bytes()
+    assert Path("/", *node.parts).is_relative_to(staging)
+    assert len(node.content) > 3, "the biggest file spans several blobs"
+    raw = restic.BlobReader(alice, node.content)
+    buffered = io.BufferedReader(restic.BlobReader(alice, node.content), buffer_size=1 << 16)
+    assert raw.seek(0, io.SEEK_END) == len(original)
+    rng = random.Random(7)
+    for _ in range(200):
+        start = rng.randrange(len(original))
+        size = rng.choice([1, 17, 4096, 1 << 20, 3 << 20])
+        raw.seek(start)
+        piece = raw.read(size)
+        assert piece and original[start : start + size].startswith(piece), "a raw read may stop at a blob's end"
+        buffered.seek(start)
+        assert buffered.read(size) == original[start : start + size]
+    raw.seek(-10, io.SEEK_END)
+    assert raw.read() == original[-10:]
+    assert raw.read(5) == b""
+    buffered.seek(0)
+    assert buffered.read() == original
+    with pytest.raises(ValueError):
+        raw.seek(-1)

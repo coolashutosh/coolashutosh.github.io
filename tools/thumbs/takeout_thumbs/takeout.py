@@ -96,8 +96,9 @@ def sidecar_key(json_name: str) -> tuple[str, str] | None:
     stem, counter = _split_counter(json_name[:-5])
     dot = stem.rfind(".")
     if dot > 0:
+        # Whatever survived of ".supplemental-metadata", down to a lone "." for 45-character names.
         tail = stem[dot + 1 :]
-        if tail and _SUPPLEMENTAL.startswith(tail):
+        if _SUPPLEMENTAL.startswith(tail):
             stem = stem[:dot]
     if not stem:
         return None
@@ -153,7 +154,8 @@ def _timestamp(value: Any) -> int | None:
         stamp = int(str(value.get("timestamp", "")).strip())
     except ValueError:
         return None
-    return stamp if stamp > 0 else None
+    # Photos taken before 1970 have negative times; 0 means Google does not know.
+    return stamp if stamp != 0 else None
 
 
 def _geo(value: Any) -> tuple[float, float] | None:

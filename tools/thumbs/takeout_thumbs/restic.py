@@ -13,10 +13,13 @@ authenticated by Poly1305-AES over the ciphertext. A sealed message is
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import hmac
+import io
 import json
 import os
+from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -330,3 +333,77 @@ class Repository:
                     mtime=str(node.get("mtime") or ""),
                     content=tuple(node.get("content") or ()),
                 )
+
+
+class BlobReader(io.RawIOBase):
+    """A file of the repository as a seekable, read-only stream that decrypts only the blobs it reads.
+
+    Readers of video containers jump to the index at the end and to a few frames, so a thumbnail
+    needs a few blobs of a large video, not all of it.
+    """
+
+    def __init__(self, repo: Repository, content: Sequence[str], keep: int = 4) -> None:
+        super().__init__()
+        index = repo.index()
+        self._repo = repo
+        self._blobs = list(content)
+        self._starts: list[int] = []
+        position = 0
+        for blob_id in self._blobs:
+            location = index.get(blob_id)
+            if location is None:
+                raise ResticError(f"blob {blob_id} is not in the index")
+            self._starts.append(position)
+            position += location.uncompressed_length or (location.length - OVERHEAD)
+        self._size = position
+        self._position = 0
+        self._keep = keep
+        self._recent: OrderedDict[int, bytes] = OrderedDict()
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._position
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._position + offset
+        elif whence == io.SEEK_END:
+            target = self._size + offset
+        else:
+            raise ValueError(f"invalid whence {whence}")
+        if target < 0:
+            raise ValueError("negative seek position")
+        self._position = target
+        return target
+
+    def _blob(self, index: int) -> bytes:
+        data = self._recent.get(index)
+        if data is None:
+            data = self._repo.read_blob(self._blobs[index])
+            self._recent[index] = data
+            if len(self._recent) > self._keep:
+                self._recent.popitem(last=False)
+        else:
+            self._recent.move_to_end(index)
+        return data
+
+    def readinto(self, buffer: Any) -> int:
+        view = memoryview(buffer).cast("B")
+        if self._position >= self._size or not len(view):
+            return 0
+        index = bisect.bisect_right(self._starts, self._position) - 1
+        data = self._blob(index)
+        offset = self._position - self._starts[index]
+        count = min(len(view), len(data) - offset)
+        if count <= 0:
+            raise IntegrityError(f"blob {self._blobs[index]} is shorter than the index says")
+        view[:count] = data[offset : offset + count]
+        self._position += count
+        return count

@@ -101,6 +101,57 @@ def _video(path: Path, seconds: float, size: str, bitrate: str, created: str | N
     _run([*args, str(path)])
 
 
+def _portrait_clip(path: Path, seconds: float) -> None:
+    """A clip stored landscape with a display rotation of -90 degrees, as phones record portrait video.
+
+    The frames show the white top-left mark of :func:`_image`; shown upright it sits top-right.
+    """
+    work = path.parent / f".{path.name}.work"
+    work.mkdir(parents=True)
+    _image(work / "still.png", (320, 240), (40, 160, 40))
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-loop",
+            "1",
+            "-i",
+            str(work / "still.png"),
+            "-t",
+            str(seconds),
+            "-r",
+            "25",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "mp4",
+            str(work / "landscape.mp4"),
+        ]
+    )
+    _run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-display_rotation",
+            "-90",
+            "-i",
+            str(work / "landscape.mp4"),
+            "-c",
+            "copy",
+            "-f",
+            "mp4",
+            str(path),
+        ]
+    )
+    shutil.rmtree(work)
+
+
 def make_media(root: Path) -> list[dict[str, Any]]:
     """Write Takeout-shaped media under ``root`` and describe the items a viewer should show."""
     gp = root.joinpath(*GP)
@@ -136,7 +187,7 @@ def make_media(root: Path) -> list[dict[str, Any]]:
     _sidecar(
         y2023 / "PXL_20231225_080000123.MP.jpg.supplemental-metadata.json", "PXL_20231225_080000123.MP.jpg", 1703491200
     )
-    _video(y2023 / "PXL_20231225_080000123.MP", 1.5, "320x240", "500k", None)
+    _portrait_clip(y2023 / "PXL_20231225_080000123.MP", 1.5)
     expected.append(
         {"name": "PXL_20231225_080000123.MP.jpg", "kind": "photo", "taken": 1703491200, "motion": True, "albums": []}
     )
@@ -175,6 +226,22 @@ def make_media(root: Path) -> list[dict[str, Any]]:
     img.save(y2022 / "screenshot.png")
     _sidecar(y2022 / "screenshot.png.supplemental-metadata.json", "screenshot.png", 1640000000)
     expected.append({"name": "screenshot.png", "kind": "photo", "taken": 1640000000, "albums": []})
+
+    # A file that is not really an image: listed without a thumbnail, and reported.
+    (y2022 / "broken.jpg").write_bytes(b"\xff\xd8\xff\xe0 this is not an image " * 20)
+    _sidecar(y2022 / "broken.jpg.supplemental-metadata.json", "broken.jpg", 1630000000)
+    expected.append({"name": "broken.jpg", "kind": "photo", "taken": 1630000000, "albums": [], "broken": True})
+
+    # A 45-character name: the sidecar name is cut to "<name>." before ".json".
+    name45 = ("PXL_20200913_" + "f" * 40)[:41] + ".jpg"
+    _image(y2022 / name45, (300, 200), (200, 120, 60))
+    _sidecar(y2022 / ((name45 + ".supplemental-metadata")[:46] + ".json"), name45, 1600000000)
+    expected.append({"name": name45, "kind": "photo", "taken": 1600000000, "albums": []})
+
+    # A scan dated before 1970: Google stores a negative time.
+    _image(y2022 / "scan_1950.jpg", (300, 240), (110, 100, 90))
+    _sidecar(y2022 / "scan_1950.jpg.supplemental-metadata.json", "scan_1950.jpg", -631152000)
+    expected.append({"name": "scan_1950.jpg", "kind": "photo", "taken": -631152000, "albums": []})
 
     # Files that are not media.
     (root / "Takeout" / "archive_browser.html").write_text("<html></html>")

@@ -18,6 +18,7 @@ from takeout_thumbs import takeout
         ("PXL_20231225_080000123.MP.jpg.supplemental-metad.json", ("PXL_20231225_080000123.MP.jpg", "")),
         ("PXL_20231225_080000123.MP.jpg.s.json", ("PXL_20231225_080000123.MP.jpg", "")),
         ("a_very_long_name_that_takeout_cut_off_here_xx.json", ("a_very_long_name_that_takeout_cut_off_here_xx", "")),
+        ("PXL_20200913_ffffffffffffffffffffffffffff.jpg..json", ("PXL_20200913_ffffffffffffffffffffffffffff.jpg", "")),
         ("metadata.json", None),
         ("photo.jpg", None),
     ],
@@ -86,6 +87,13 @@ def test_parse_sidecar() -> None:
     assert sidecar == takeout.Sidecar(
         taken=1700000000, description="hi", geo=(12.345679, -45.6), people=("Ann",), title="a.jpg"
     )
+    scan = takeout.parse_sidecar(
+        json.dumps(
+            {"photoTakenTime": {"timestamp": "-631152000"}, "creationTime": {"timestamp": "1560000000"}}
+        ).encode()
+    )
+    assert scan is not None
+    assert scan.taken == -631152000
     assert takeout.parse_sidecar(b"[]") is None
     assert takeout.parse_sidecar(b"{") is None
     assert takeout.parse_sidecar(json.dumps({"photoTakenTime": {"timestamp": "0"}}).encode()) == takeout.Sidecar(

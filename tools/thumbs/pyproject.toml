@@ -5,6 +5,7 @@ description = "Builds the encrypted thumbnail catalogs that the photo viewer rea
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "av>=14",
     "cryptography>=44",
     "zstandard>=0.23",
     "pillow>=11.0",
@@ -43,7 +44,7 @@ warn_unreachable = true
 files = ["takeout_thumbs", "tests"]
 
 [[tool.mypy.overrides]]
-module = ["zstandard", "pillow_heif"]
+module = ["zstandard", "pillow_heif", "av"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

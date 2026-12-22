@@ -25,7 +25,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
 
-      - name: Install restic (release binary) and ffmpeg
+      - name: Install restic (release binary) and ffmpeg (for the test fixture's videos)
         run: |
           mkdir -p "$HOME/.local/bin"
           url="https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_amd64.bz2"

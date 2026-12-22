@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import io
-import json
-import shutil
-import subprocess
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
+import av
 from PIL import Image, ImageOps
 
 from takeout_thumbs.takeout import parse_exif_datetime, parse_iso_datetime
@@ -19,7 +16,8 @@ from takeout_thumbs.takeout import parse_exif_datetime, parse_iso_datetime
 THUMB_SHORT_SIDE = 320
 THUMB_LONG_SIDE_MAX = 960
 THUMB_QUALITY = 72
-VIDEO_TIMEOUT_SECONDS = 300
+# Phones write a 1970 or 1904 creation time when they do not know the time.
+EARLIEST_VIDEO_TIME = 946684800  # 2000-01-01
 
 Image.MAX_IMAGE_PIXELS = 1_000_000_000  # personal panoramas are trusted input
 
@@ -51,7 +49,7 @@ class MediaInfo:
     thumbnail: bytes
     thumb_width: int
     thumb_height: int
-    codec: str | None = None  # a video's codec as ffprobe names it (h264, hevc, vp9, av1, ...)
+    codec: str | None = None  # a video's codec as FFmpeg names it (h264, hevc, vp9, av1, ...)
 
 
 def _thumb_size(width: int, height: int) -> tuple[int, int]:
@@ -105,96 +103,50 @@ def photo_info(data: bytes) -> MediaInfo:
     return MediaInfo(width, height, taken, None, thumb, tw, th)
 
 
-def tool(name: str) -> str:
-    found = shutil.which(name)
-    if found is None:
-        raise MediaError(f"{name} is not on PATH; it is needed for videos")
-    return found
+def _first_frame(container: Any, stream: Any, seconds: float) -> Any:
+    """The first frame at or after about ``seconds`` (the start when seeking fails)."""
+    if seconds:
+        try:
+            container.seek(int(seconds / stream.time_base), stream=stream, backward=True)
+        except av.FFmpegError:
+            container.seek(0)
+    for frame in container.decode(stream):
+        return frame
+    raise MediaError("the video has no frames")
 
 
-def _probe(path: Path) -> dict[str, Any]:
-    proc = subprocess.run(
-        [tool("ffprobe"), "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=VIDEO_TIMEOUT_SECONDS,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise MediaError(f"ffprobe failed: {proc.stderr.decode(errors='replace').strip()[-300:]}")
-    doc: dict[str, Any] = json.loads(proc.stdout or b"{}")
-    return doc
+def video_info(source: BinaryIO) -> MediaInfo:
+    """Facts and a thumbnail for a video, read from a seekable file (only the parts needed are read).
 
-
-def _rotation(stream: dict[str, Any]) -> int:
-    for side in stream.get("side_data_list") or []:
-        if "rotation" in side:
-            try:
-                return int(float(side["rotation"])) % 360
-            except (TypeError, ValueError):
-                return 0
+    Decoding uses the FFmpeg bundled with PyAV, in software, so it needs no system FFmpeg and no GPU.
+    """
     try:
-        return int((stream.get("tags") or {}).get("rotate", 0)) % 360
-    except (TypeError, ValueError):
-        return 0
-
-
-def _frame(path: Path, at: float) -> bytes:
-    proc = subprocess.run(
-        [
-            tool("ffmpeg"),
-            "-v",
-            "error",
-            "-ss",
-            f"{at:.3f}",
-            "-i",
-            str(path),
-            "-frames:v",
-            "1",
-            "-vf",
-            "scale='min(iw,960)':-2",
-            "-f",
-            "image2pipe",
-            "-c:v",
-            "png",
-            "-",
-        ],
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=VIDEO_TIMEOUT_SECONDS,
-        check=False,
-    )
-    return proc.stdout if proc.returncode == 0 else b""
-
-
-def video_info(path: Path) -> MediaInfo:
-    doc = _probe(path)
-    streams = [s for s in doc.get("streams") or [] if s.get("codec_type") == "video"]
-    if not streams:
-        raise MediaError("no video stream")
-    stream = streams[0]
-    width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
-    if _rotation(stream) in (90, 270):
-        width, height = height, width
-    fmt = doc.get("format") or {}
-    try:
-        duration: float | None = round(float(fmt.get("duration") or stream.get("duration")), 2)
-    except (TypeError, ValueError):
-        duration = None
-    created = (fmt.get("tags") or {}).get("creation_time") or (stream.get("tags") or {}).get("creation_time")
-    taken = parse_iso_datetime(created) if isinstance(created, str) else None
-    # Phones write 1970 or 1904 epochs when they do not know the time.
-    if taken is not None and taken < 946684800:
-        taken = None
-    at = 1.0 if duration and duration > 2 else 0.0
-    png = _frame(path, at) or (_frame(path, 0.0) if at else b"")
-    if not png:
-        raise MediaError("could not extract a frame")
-    try:
-        thumb, tw, th = _encode_thumbnail(Image.open(io.BytesIO(png)))
+        with av.open(source, mode="r") as container:
+            if not container.streams.video:
+                raise MediaError("no video stream")
+            stream = container.streams.video[0]
+            context = stream.codec_context
+            width, height, codec = context.width, context.height, context.name
+            duration: float | None = None
+            if container.duration:
+                duration = round(container.duration / av.time_base, 2)
+            elif stream.duration and stream.time_base:
+                duration = round(float(stream.duration * stream.time_base), 2)
+            created = container.metadata.get("creation_time") or stream.metadata.get("creation_time")
+            frame = _first_frame(container, stream, 1.0 if duration and duration > 2 else 0.0)
+            # The display matrix rotation, counter-clockwise like PIL's rotate (phones: -90 for portrait).
+            rotation = round(getattr(frame, "rotation", 0) or 0) % 360
+            image = frame.to_image()
+    except MediaError:
+        raise
     except Exception as exc:
-        raise MediaError(f"cannot encode frame: {exc}") from exc
-    codec = stream.get("codec_name")
-    if not isinstance(codec, str):
-        codec = None
-    return MediaInfo(width or tw, height or th, taken, duration, thumb, tw, th, codec)
+        raise MediaError(f"cannot decode video: {exc}") from exc
+    taken = parse_iso_datetime(created) if isinstance(created, str) else None
+    if taken is not None and taken < EARLIEST_VIDEO_TIME:
+        taken = None
+    if rotation:
+        image = image.rotate(rotation, expand=True)
+    if rotation in (90, 270):
+        width, height = height, width
+    thumb, tw, th = _encode_thumbnail(image)
+    return MediaInfo(width or tw, height or th, taken, duration, thumb, tw, th, codec or None)

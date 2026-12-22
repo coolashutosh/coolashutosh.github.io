@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -89,10 +90,15 @@ def test_items_match_the_export(built: dict[str, Any], fixture_info: dict[str, A
     video = next(item for item in items if item["kind"] == "video")
     assert 2.5 < video["dur"] < 3.5
     assert video["codec"] == "h264"
-    assert next(item for item in items if "motion" in item)["motion"]["codec"] == "h264"
+    clip = next(item for item in items if "motion" in item)["motion"]
+    assert clip["codec"] == "h264"
+    assert (clip["w"], clip["h"]) == (240, 320), "the clip's display rotation makes it portrait"
     assert "codec" not in beach
     assert len({pack for pack, *_ in video["blobs"]}) >= 2, "the big video should span several packs"
-    assert catalog["failed"] == []
+    assert [failure["path"] for failure in catalog["failed"]] == ["Photos from 2022/broken.jpg"]
+    broken = next(item for item in items if item["name"] == "broken.jpg")
+    assert broken["thumb"] is None
+    assert broken["w"] is None
     assert catalog["title"] == "alice"
     assert len(catalog["snapshots"]) == 2
 
@@ -135,7 +141,10 @@ def test_thumbnails_decrypt_to_webp(built: dict[str, Any], alice_key: restic.Key
     catalog, folder = built["catalog"], built["folder"]
     chunk_files = {path.name for path in (folder / "chunks").iterdir()}
     assert chunk_files == set(catalog["chunks"])
+    assert [item["name"] for item in catalog["items"] if item["thumb"] is None] == ["broken.jpg"]
     for item in catalog["items"]:
+        if item["thumb"] is None:
+            continue
         chunk, offset, length, tw, th = item["thumb"]
         sealed = (folder / "chunks" / catalog["chunks"][chunk]).read_bytes()[offset : offset + length]
         img = Image.open(io.BytesIO(restic.decrypt(alice_key, sealed)))
@@ -146,6 +155,18 @@ def test_thumbnails_decrypt_to_webp(built: dict[str, Any], alice_key: restic.Key
             assert th > tw, "EXIF orientation 6 turns the landscape file into a portrait thumbnail"
         if item["name"] == "screenshot.png":
             assert img.mode == "RGBA"
+    # The portrait motion clip's thumbnail is turned upright: the white mark moves to the top right.
+    clip = next(item for item in catalog["items"] if "motion" in item)["motion"]
+    chunk, offset, length, tw, th = clip["thumb"]
+    sealed = (folder / "chunks" / catalog["chunks"][chunk]).read_bytes()[offset : offset + length]
+    frame = Image.open(io.BytesIO(restic.decrypt(alice_key, sealed))).convert("L")
+    assert (frame.width, frame.height) == (tw, th)
+    assert th > tw
+    top_right, top_left = frame.getpixel((tw - 5, 5)), frame.getpixel((5, 5))
+    assert isinstance(top_right, (int, float))
+    assert isinstance(top_left, (int, float))
+    assert top_right > 200, "top right is the white mark"
+    assert top_left < 200, "top left is not"
 
 
 def test_rebuilding_without_changes_reuses_everything(
@@ -240,3 +261,109 @@ def test_local_restic_repository_without_push(fixture_info: dict[str, Any], tmp_
     assert code == 0
     assert _git("--git-dir", thumbs, "for-each-ref") == ""
     assert (tmp_path / "w" / "thumbnails" / "bob" / "catalog.bin").is_file()
+
+
+def _local_build(repo: Path, thumbs: Path, work: Path, passphrase: str, *extra: str) -> int:
+    secret = work / "secret"
+    secret.write_text(passphrase)
+    return cli.main(
+        [
+            "build",
+            "bob",
+            "--workdir",
+            str(work / "w"),
+            "--restic-repo",
+            str(repo),
+            "--thumbs-url",
+            thumbs.as_uri(),
+            "--password-file",
+            str(secret),
+            "--jobs",
+            "2",
+            *extra,
+        ]
+    )
+
+
+def _catalog_from(thumbs: Path, key: restic.Key, scratch: Path) -> tuple[dict[str, Any], set[str]]:
+    clone = scratch / f"clone-{len(list(scratch.glob('clone-*')))}"
+    _git("clone", "-q", thumbs, clone)
+    doc = restic.decode_file(restic.decrypt(key, (clone / "bob" / "catalog.bin").read_bytes()))
+    assert isinstance(doc, dict)
+    return doc, {path.name for path in (clone / "bob" / "chunks").iterdir()}
+
+
+def test_rebuild_keeps_the_title_and_replaces_every_chunk(fixture_info: dict[str, Any], tmp_path: Path) -> None:
+    thumbs = tmp_path / "thumbs.git"
+    _git("init", "-q", "--bare", "-b", "main", thumbs)
+    repo = Path(fixture_info["repos"]["bob"])
+    passphrase = fixture_info["passphrases"]["bob"]
+    key = restic.Repository(repo).unlock(passphrase)
+    assert _local_build(repo, thumbs, tmp_path, passphrase, "--title", "Bob") == 0
+    first, first_chunks = _catalog_from(thumbs, key, tmp_path)
+    assert _local_build(repo, thumbs, tmp_path, passphrase, "--rebuild") == 0
+    second, second_chunks = _catalog_from(thumbs, key, tmp_path)
+    assert first["title"] == second["title"] == "Bob"
+    assert first_chunks and second_chunks
+    assert first_chunks.isdisjoint(second_chunks), "old chunk files are deleted, not kept beside the new ones"
+    assert second_chunks == set(second["chunks"])
+
+
+def test_a_later_backup_run_reuses_earlier_thumbnails(
+    fixture_info: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "bob-restic"
+    shutil.copytree(fixture_info["repos"]["bob"], repo)
+    for path in repo.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)  # restic stores its files read-only
+    staging = tmp_path / "staging"
+    shutil.copytree(Path(fixture_info["repos"]["bob"]).parent / "bob-work" / "staging", staging)
+    passphrase = fixture_info["passphrases"]["bob"]
+    key = restic.Repository(repo).unlock(passphrase)
+    thumbs = tmp_path / "thumbs.git"
+    _git("init", "-q", "--bare", "-b", "main", thumbs)
+    assert _local_build(repo, thumbs, tmp_path, passphrase) == 0
+    before, before_chunks = _catalog_from(thumbs, key, tmp_path)
+
+    folder = staging / "Takeout" / "Google Photos" / "Photos from 2021"
+    Image.new("RGB", (320, 200), (5, 200, 90)).save(folder / "bob_3.jpg")
+    (folder / "bob_3.jpg.supplemental-metadata.json").write_text(
+        '{"title": "bob_3.jpg", "photoTakenTime": {"timestamp": "1630000000"}}'
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RESTIC_")}
+    env.update(RESTIC_REPOSITORY=str(repo), RESTIC_PASSWORD=passphrase, RESTIC_CACHE_DIR=str(tmp_path / "cache"))
+    subprocess.run(["restic", "backup", str(staging), "--quiet"], env=env, check=True, capture_output=True)
+    capsys.readouterr()
+
+    assert _local_build(repo, thumbs, tmp_path, passphrase) == 0
+    assert "2 thumbnails carried over" in capsys.readouterr().err
+    after, after_chunks = _catalog_from(thumbs, key, tmp_path)
+    assert [item["name"] for item in after["items"]] == ["bob_3.jpg", "bob_2.jpg", "bob_1.jpg"]
+    assert before_chunks < after_chunks, "earlier chunk files stay; the new thumbnail goes into a new one"
+    assert len(after["snapshots"]) == 2
+    earlier = {item["id"]: before["chunks"][item["thumb"][0]] for item in before["items"]}
+    for item in after["items"][1:]:
+        assert after["chunks"][item["thumb"][0]] == earlier[item["id"]]
+
+
+def test_password_file_is_read_like_restic(fixture_info: dict[str, Any], tmp_path: Path) -> None:
+    secret = tmp_path / "secret"
+    secret.write_text("\ufeff" + fixture_info["passphrases"]["bob"] + "  \r\n", encoding="utf-8")
+    thumbs = tmp_path / "thumbs.git"
+    _git("init", "-q", "--bare", "-b", "main", thumbs)
+    code = cli.main(
+        [
+            "build",
+            "bob",
+            "--workdir",
+            str(tmp_path / "w"),
+            "--restic-repo",
+            fixture_info["repos"]["bob"],
+            "--thumbs-url",
+            thumbs.as_uri(),
+            "--password-file",
+            str(secret),
+            "--no-push",
+        ]
+    )
+    assert code == 0

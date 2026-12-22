@@ -115,8 +115,8 @@ def unlock_from_git(dest: Path, commit: str, passphrase: str) -> restic.Key:
 
 def read_passphrase(branch: str, password_file: str | None) -> str:
     if password_file:
-        text = Path(password_file).read_text(encoding="utf-8")
-        return text[:-1] if text.endswith("\n") else text
+        # Like restic's --password-file: a byte-order mark and surrounding whitespace are ignored.
+        return Path(password_file).read_text(encoding="utf-8-sig").strip()
     if not sys.stdin.isatty() and not os.environ.get("TAKEOUT_THUMBS_ALLOW_PIPED_PASSPHRASE"):
         raise UsageError("run this in a terminal (it asks for the branch's passphrase) or pass --password-file")
     return getpass.getpass(f"Passphrase for backup branch {branch}: ")
@@ -192,11 +192,9 @@ def build_command(args: argparse.Namespace) -> int:
         args.title,
         thumbs / branch,
         jobs=args.jobs,
-        tmp=workdir / "tmp",
         rebuild=args.rebuild,
     )
     pushed = commit_and_push(thumbs, branch, push=not args.no_push)
-    shutil.rmtree(workdir / "tmp", ignore_errors=True)
     _log(
         f"{result.items} items ({result.photos} photos, {result.videos} videos, "
         f"{result.motion} motion clips), {result.reused} thumbnails reused, {result.chunks} chunk files"

@@ -17,10 +17,9 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import io
 import os
-import subprocess
 import sys
-import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -28,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from takeout_thumbs import __version__, restic
-from takeout_thumbs.media import MediaError, MediaInfo, photo_info, register_heif, tool, video_info
+from takeout_thumbs.media import MediaError, MediaInfo, photo_info, register_heif, video_info
 from takeout_thumbs.takeout import (
     Sidecar,
     SidecarIndex,
@@ -151,45 +150,35 @@ def scan(repo: restic.Repository) -> Scan:
 # ---- thumbnails, in worker processes ------------------------------------------------------- #
 
 _worker_repo: restic.Repository | None = None
-_worker_tmp: Path | None = None
 
 
-def _init_worker(root: str, key: dict[str, Any], tmp: str) -> None:
-    global _worker_repo, _worker_tmp
+def _init_worker(root: str, key: dict[str, Any]) -> None:
+    global _worker_repo  # noqa: PLW0603
     repo = restic.Repository(Path(root))
     repo.use_key(restic.Key.from_json(key))
-    _worker_repo, _worker_tmp = repo, Path(tmp)
+    _worker_repo = repo
     register_heif()
 
 
 def _describe(task: tuple[str, str, tuple[str, ...]]) -> tuple[str, MediaInfo | None, str | None]:
     cid, kind, content = task
-    repo, tmp = _worker_repo, _worker_tmp
-    if repo is None or tmp is None:
+    repo = _worker_repo
+    if repo is None:
         raise RuntimeError("worker not initialised")
     try:
         if kind == "photo":
             return cid, photo_info(b"".join(repo.read_file(content))), None
-        fd, name = tempfile.mkstemp(dir=tmp, suffix=".video")
-        try:
-            with os.fdopen(fd, "wb") as out:
-                for chunk in repo.read_file(content):
-                    out.write(chunk)
-            return cid, video_info(Path(name)), None
-        finally:
-            os.unlink(name)
-    except (MediaError, restic.ResticError, OSError, subprocess.TimeoutExpired) as exc:
+        # Videos are read in place: only the blobs the decoder asks for are decrypted.
+        with io.BufferedReader(restic.BlobReader(repo, content), buffer_size=1 << 20) as source:
+            return cid, video_info(source), None
+    except (MediaError, restic.ResticError, OSError) as exc:
         return cid, None, str(exc) or type(exc).__name__
 
 
-def describe_all(repo: restic.Repository, entries: Iterable[Entry], tmp: Path, jobs: int, log: Log = _stderr) -> None:
+def describe_all(repo: restic.Repository, entries: Iterable[Entry], jobs: int, log: Log = _stderr) -> None:
     todo = [entry for entry in entries if entry.info is None]
     if not todo:
         return
-    if any(entry.kind == "video" for entry in todo):
-        tool("ffmpeg")
-        tool("ffprobe")
-    tmp.mkdir(parents=True, exist_ok=True)
     by_id = {entry.content_id: entry for entry in todo}
     # Big files first keeps the workers busy until the end.
     tasks = [(e.content_id, e.kind, e.content) for e in sorted(todo, key=lambda e: -e.size)]
@@ -198,7 +187,7 @@ def describe_all(repo: restic.Repository, entries: Iterable[Entry], tmp: Path, j
     with concurrent.futures.ProcessPoolExecutor(
         max_workers=max(1, jobs),
         initializer=_init_worker,
-        initargs=(str(repo.root), repo.key.to_json(), str(tmp)),
+        initargs=(str(repo.root), repo.key.to_json()),
     ) as pool:
         for cid, info, error in pool.map(_describe, tasks, chunksize=1):
             entry = by_id[cid]
@@ -325,7 +314,6 @@ def build_catalog(
     folder: Path,
     *,
     jobs: int,
-    tmp: Path,
     rebuild: bool = False,
     log: Log = _stderr,
 ) -> BuildResult:
@@ -335,14 +323,14 @@ def build_catalog(
     index = repo.index()
     found = scan(repo)
     entries = found.entries
-    previous = None if rebuild else load_previous(folder, key)
-    reused = reuse_previous(entries, previous, folder)
+    previous = load_previous(folder, key)
+    reused = 0 if rebuild else reuse_previous(entries, previous, folder)
     photos = sum(entry.kind == "photo" for entry in entries.values())
     log(
         f"Found {photos} photos and {len(entries) - photos} videos in {len(found.snapshots)} backup run(s); "
         f"{reused} thumbnails carried over"
     )
-    describe_all(repo, entries.values(), tmp, jobs, log)
+    describe_all(repo, entries.values(), jobs, log)
 
     # Motion photos: the clip rides along with its still instead of being an item of its own.
     motion: dict[str, str] = {}
@@ -382,7 +370,15 @@ def build_catalog(
 
     shown = [entry for entry in entries.values() if entry.content_id not in motion]
     taken = {entry.content_id: resolve_taken(entry) for entry in entries.values()}
-    shown.sort(key=lambda e: (-(taken[e.content_id] or 0), e.primary.rel[-1].lower(), e.content_id))
+    # Newest first, items without a date last.
+    shown.sort(
+        key=lambda e: (
+            taken[e.content_id] is None,
+            -(taken[e.content_id] or 0),
+            e.primary.rel[-1].lower(),
+            e.content_id,
+        )
+    )
 
     # New thumbnails go into new chunks in display order, so the first screen needs the first chunk.
     chunk_folder = folder / "chunks"

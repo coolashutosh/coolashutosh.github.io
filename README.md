@@ -34,6 +34,18 @@ What stays where:
 - Phones record most videos and motion clips in HEVC (H.265). Safari plays them, and so does
   Chrome on devices with HEVC hardware; elsewhere the viewer says so and offers the download.
 
+## Organization settings (owner)
+
+Every Pages site of the organization shares the `coolashutosh.github.io` origin, so a page
+published from any other repository could read the tokens viewers keep in this browser. Under
+the organization's *Settings, Member privileges*:
+
+- *Base permissions*: **Read**, so members can see but not change anything.
+- *Repository creation*: select neither Public nor Private, so only owners create repositories.
+- *Pages creation*: deselect Public, so only owners publish sites.
+
+Fine-grained tokens for the organization need an owner's approval by default; keep it that way.
+
 ## Building thumbnails (owner)
 
 Run this after every backup, once per branch you backed up. It asks for the branch's passphrase,
@@ -44,9 +56,11 @@ set_git personal        # git must use the SSH key of an organization owner
 scripts/build-thumbnails.sh BRANCH --workdir /path/with/free/space
 ```
 
-- Needs `uv`, `git`, `ffmpeg` and `ffprobe` on `PATH`, and free space in the work dir of about
-  twice the branch's size (git keeps the download and the checkout). It checks before
-  downloading.
+- Needs `uv` and `git` on `PATH`. Videos are decoded in software by the FFmpeg that comes with
+  PyAV, so no system FFmpeg or GPU is involved, and only the parts of a video needed for its
+  thumbnail are decrypted.
+- Downloading a branch needs free space in the work dir of about twice the branch's size (git
+  keeps the download and the checkout). It checks before downloading.
 - Right after a backup, `--restic-repo DIR` reads the restic repository the backup just wrote
   (the `repo` folder of its work dir) instead of downloading the branch again, and needs no
   extra space.
@@ -79,6 +93,7 @@ make lint        # ruff, mypy, eslint, and a check that vendor/libs.js matches t
 make serve       # http://127.0.0.1:4173
 ```
 
-The tests build a fixture first: Takeout-shaped photos and videos backed up with the real
-`restic` into git branches, then the builder's thumbnails. The browser tests serve GitHub's API
+The tests build a fixture first: Takeout-shaped photos and videos (made with `ffmpeg`, which
+only the tests need) backed up with the real `restic` into git branches, then the builder's
+thumbnails. The browser tests serve GitHub's API
 from those local repositories.

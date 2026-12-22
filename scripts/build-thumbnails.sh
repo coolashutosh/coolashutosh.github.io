@@ -5,7 +5,7 @@
 #      (for example `set_git personal`, GIT_SSH_COMMAND or ~/.ssh/config).
 #   2. scripts/build-thumbnails.sh BRANCH --workdir /path/with/free/space
 #
-# It asks for the branch's passphrase. Needs uv, git, ffmpeg and ffprobe on PATH.
+# It asks for the branch's passphrase. Needs uv and git on PATH.
 # Options: scripts/build-thumbnails.sh --help
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
