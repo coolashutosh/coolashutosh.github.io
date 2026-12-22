@@ -6,6 +6,7 @@ const ORIGIN = 'https://cache.invalid';
 export class BlobCache {
   #memory = new Map();
   #cache = null;
+  #closed = false;
 
   constructor({ maxPacks = 48, name = CACHE_NAME } = {}) {
     this.maxPacks = maxPacks;
@@ -28,6 +29,7 @@ export class BlobCache {
   }
 
   async get(kind, id) {
+    if (this.#closed) return null;
     const url = this.#url(kind, id);
     if (this.#memory.has(url)) return this.#memory.get(url);
     const cache = await this.#open();
@@ -41,6 +43,7 @@ export class BlobCache {
   }
 
   async has(kind, id) {
+    if (this.#closed) return false;
     const url = this.#url(kind, id);
     if (this.#memory.has(url)) return true;
     const cache = await this.#open();
@@ -53,8 +56,10 @@ export class BlobCache {
   }
 
   async put(kind, id, bytes) {
+    if (this.#closed) return;
     const url = this.#url(kind, id);
     const cache = await this.#open();
+    if (this.#closed) return;
     if (!cache) {
       this.#remember(url, bytes);
       return;
@@ -79,7 +84,9 @@ export class BlobCache {
     for (const request of packs.slice(0, Math.max(0, packs.length - this.maxPacks))) await cache.delete(request);
   }
 
+  /** Deletes everything stored and retires this cache: downloads still finishing store nothing. */
   async clear() {
+    this.#closed = true;
     this.#memory.clear();
     this.#cache = null;
     try {

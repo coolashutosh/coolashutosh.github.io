@@ -13,7 +13,7 @@ const TOKEN_KEY = 'photos.token';
 const KEY_PREFIX = 'photos.key.';
 
 const root = document.getElementById('app');
-const cache = new BlobCache();
+let cache = new BlobCache();
 const state = { gh: null, gallery: null, branch: null };
 let routeSeq = 0;
 
@@ -81,7 +81,9 @@ function signOut() {
   sessionStorage.clear();
   closeGallery();
   state.gh = null;
-  cache.clear().finally(() => go('#/'));
+  const old = cache;
+  cache = new BlobCache();
+  old.clear().finally(() => go('#/'));
 }
 
 function tokenScreen(problem) {
@@ -190,7 +192,7 @@ function forgetToken(err) {
   tokenScreen(message(err));
 }
 
-function unlockScreen(branch) {
+function unlockScreen(branch, seq) {
   const input = h('input', { type: 'password', name: 'passphrase', autocomplete: 'current-password', required: true, 'aria-label': 'Passphrase' });
   const status = h('p', { class: 'error', role: 'alert' });
   const bar = h('div', { class: 'bar' });
@@ -210,9 +212,11 @@ function unlockScreen(branch) {
           const { key, tree } = await unlockBranch(state.gh, config, branch, input.value, (p) =>
             bar.style.setProperty('width', `${Math.round(p * 100)}%`),
           );
+          if (seq !== routeSeq) return; // the person moved on while the passphrase was checked
           sessionStorage.setItem(KEY_PREFIX + branch, JSON.stringify(key.toJSON()));
-          await openGallery(branch, key, parseHash().itemId, { backupTree: tree }, routeSeq);
+          await openGallery(branch, key, parseHash().itemId, { backupTree: tree }, seq);
         } catch (err) {
+          if (seq !== routeSeq) return;
           if (err instanceof AuthError) return forgetToken(err);
           status.textContent = err instanceof WrongPassphraseError ? 'That passphrase does not unlock this backup.' : message(err);
           progress.hidden = true;
@@ -280,7 +284,7 @@ async function route() {
     return;
   }
   const key = storedKey(branch);
-  if (!key) return unlockScreen(branch);
+  if (!key) return unlockScreen(branch, seq);
   return openGallery(branch, key, itemId, {}, seq);
 }
 

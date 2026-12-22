@@ -64,9 +64,11 @@ export class Library {
   #thumbUrls = new Map();
   #chunks = new Map();
   #packs = new Map();
+  // Aborted by dispose(): stops every download this library started.
+  #lifetime = new AbortController();
 
-  constructor({ gh, cfg, cache, branch, key, catalog, backupTree, thumbsTree }) {
-    Object.assign(this, { gh, cfg, cache, branch, key, catalog, backupTree, thumbsTree });
+  constructor({ gh, cfg, cache, branch, key, catalog, backupTree, thumbsTree, cancelGraceMs = CANCEL_GRACE_MS }) {
+    Object.assign(this, { gh, cfg, cache, branch, key, catalog, backupTree, thumbsTree, cancelGraceMs });
     this.title = catalog.title || branch;
     this.albums = catalog.albums ?? [];
     this.items = catalog.items.map((item, index) => ({
@@ -78,7 +80,7 @@ export class Library {
     this.byId = new Map(this.items.map((item) => [item.id, item]));
   }
 
-  static async open({ gh, cfg, cache, branch, key, backupTree, thumbsTree }) {
+  static async open({ gh, cfg, cache, branch, key, backupTree, thumbsTree, cancelGraceMs }) {
     thumbsTree ??= await gh.tree(cfg.owner, cfg.thumbsRepo, cfg.thumbsBranch);
     const entry = thumbsTree.get(`${branch}/catalog.bin`);
     if (!entry) throw new ResticError(`There are no thumbnails for ${branch} yet.`);
@@ -97,7 +99,7 @@ export class Library {
       throw new ResticError('The thumbnails were made by a newer builder than this viewer understands.');
     }
     backupTree ??= await gh.tree(cfg.owner, cfg.backupRepo, branch);
-    return new Library({ gh, cfg, cache, branch, key, catalog, backupTree, thumbsTree });
+    return new Library({ gh, cfg, cache, branch, key, catalog, backupTree, thumbsTree, cancelGraceMs });
   }
 
   static restoreKey(json) {
@@ -112,7 +114,7 @@ export class Library {
         if (!entry) throw new ResticError(`thumbnail file ${name} is missing`);
         let bytes = await this.cache.get('thumbs', entry.sha);
         if (!bytes) {
-          bytes = await this.gh.blob(this.cfg.owner, this.cfg.thumbsRepo, entry.sha);
+          bytes = await this.gh.blob(this.cfg.owner, this.cfg.thumbsRepo, entry.sha, { signal: this.#lifetime.signal });
           await this.cache.put('thumbs', entry.sha, bytes);
         }
         return bytes;
@@ -153,6 +155,8 @@ export class Library {
     let download = this.#packs.get(packId);
     if (!download) {
       const controller = new AbortController();
+      const stop = () => controller.abort();
+      this.#lifetime.signal.addEventListener('abort', stop, { once: true });
       const listeners = new Set();
       const promise = (async () => {
         let bytes = await this.cache.get('pack', packId);
@@ -174,6 +178,7 @@ export class Library {
       const current = download;
       promise
         .finally(() => {
+          this.#lifetime.signal.removeEventListener('abort', stop);
           if (this.#packs.get(packId) === current) this.#packs.delete(packId);
         })
         .catch(() => {});
@@ -195,7 +200,7 @@ export class Library {
         const idle = download;
         setTimeout(() => {
           if (idle.waiters === 0) idle.controller.abort();
-        }, CANCEL_GRACE_MS);
+        }, this.cancelGraceMs);
       }
     }
   }
@@ -211,8 +216,9 @@ export class Library {
 
   /**
    * Rebuilds an original file from its blobs; onProgress(loadedBytes, totalBytes).
-   * Each pack's blobs are decrypted as soon as it arrives and the pack is let go, so a long
-   * video never holds all of its packs in memory at once.
+   * Each pack's blobs are decrypted as soon as it arrives and handed to the browser's blob
+   * storage, so a long video never sits in memory as packs and plaintext at once. The first
+   * failure stops the other downloads.
    */
   async assemble(record, { onProgress = () => {}, signal } = {}) {
     const wanted = new Map(); // pack id -> [[part index, offset, length, uncompressed, blob id]]
@@ -221,32 +227,52 @@ export class Library {
       if (!wanted.has(packId)) wanted.set(packId, []);
       wanted.get(packId).push([part, offset, length, uncompressed, blobId]);
     });
-    const total = await this.#pending(wanted.keys());
-    let loaded = 0;
-    onProgress(0, total);
-    const parts = new Array(record.blobs.length);
-    const queue = [...wanted.keys()];
-    const worker = async () => {
-      while (queue.length) {
-        const packId = queue.shift();
-        const bytes = await this.#pack(
-          packId,
-          (delta) => {
-            loaded += delta;
-            onProgress(loaded, total);
-          },
-          signal,
-        );
-        for (const [part, offset, length, uncompressed, blobId] of wanted.get(packId)) {
-          parts[part] = await openBlob(this.key, bytes.subarray(offset, offset + length), uncompressed, blobId);
+    const run = new AbortController();
+    const cancel = () => run.abort();
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) run.abort();
+    try {
+      const total = await this.#pending(wanted.keys());
+      let loaded = 0;
+      onProgress(0, total);
+      const parts = new Array(record.blobs.length);
+      const queue = [...wanted.keys()];
+      const worker = async () => {
+        while (queue.length && !run.signal.aborted) {
+          const packId = queue.shift();
+          const bytes = await this.#pack(
+            packId,
+            (delta) => {
+              loaded += delta;
+              onProgress(loaded, total);
+            },
+            run.signal,
+          );
+          for (const [part, offset, length, uncompressed, blobId] of wanted.get(packId)) {
+            const plain = await openBlob(this.key, bytes.subarray(offset, offset + length), uncompressed, blobId);
+            parts[part] = new Blob([plain]);
+          }
         }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(PARALLEL_DOWNLOADS, queue.length) }, worker));
-    return new Blob(parts, { type: record.mime });
+      };
+      let failure = null;
+      await Promise.all(
+        Array.from({ length: Math.min(PARALLEL_DOWNLOADS, queue.length) }, () =>
+          worker().catch((err) => {
+            failure ??= err; // the first error; the others are the aborts it caused
+            run.abort();
+          }),
+        ),
+      );
+      if (signal?.aborted) throw abortError();
+      if (failure) throw failure;
+      return new Blob(parts, { type: record.mime });
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+    }
   }
 
   dispose() {
+    this.#lifetime.abort();
     for (const load of this.#thumbUrls.values()) load.then((url) => URL.revokeObjectURL(url), () => {});
     this.#thumbUrls.clear();
   }

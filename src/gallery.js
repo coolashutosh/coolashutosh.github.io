@@ -391,7 +391,10 @@ class Lightbox {
       return;
     }
     try {
-      const blob = await this.gallery.library.assemble(item.motion, { onProgress: (l, t) => this.#setProgress(l, t) });
+      const blob = await this.gallery.library.assemble(item.motion, {
+        signal: this.controller?.signal,
+        onProgress: (l, t) => this.#setProgress(l, t),
+      });
       if (this.item !== item) return;
       this.progress.hidden = true;
       const url = URL.createObjectURL(blob);
@@ -453,16 +456,21 @@ class Lightbox {
   }
 
   async #download(record = this.item) {
-    if (!record) return;
-    let blob = record === this.item ? this.original : null;
+    const item = this.item;
+    if (!record || !item) return;
+    let blob = record === item ? this.original : null;
     try {
-      blob ??= await this.gallery.library.assemble(record, { onProgress: (l, t) => this.#setProgress(l, t) });
+      blob ??= await this.gallery.library.assemble(record, {
+        signal: this.controller?.signal,
+        onProgress: (l, t) => this.#setProgress(l, t),
+      });
     } catch (err) {
+      if (this.item !== item || err?.name === 'AbortError') return;
       this.progress.hidden = true;
       this.stage.append(h('p', { class: 'lb-error' }, `Could not download this file: ${err.message}`));
       return;
     }
-    this.progress.hidden = true;
+    if (this.item === item) this.progress.hidden = true;
     const url = URL.createObjectURL(blob);
     const link = h('a', { href: url, download: record.name, hidden: true });
     document.body.append(link);

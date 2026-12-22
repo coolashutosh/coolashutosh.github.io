@@ -49,6 +49,8 @@ export class FakeGitHub {
     if (!rest) return this.json(200, { name: match[2], private: true });
     let m;
     if ((m = /^\/git\/ref\/heads\/(.+)$/.exec(rest))) {
+      // Like GitHub: git database calls on a repository without commits answer 409.
+      if (!git(gitDir, 'for-each-ref').toString().trim()) return this.json(409, { message: 'Git Repository is empty.' });
       const branch = m[1].split('/').map(decodeURIComponent).join('/');
       try {
         const sha = git(gitDir, 'rev-parse', '--verify', `refs/heads/${branch}`).toString().trim();
@@ -81,12 +83,14 @@ export class FakeGitHub {
     return this.json(404, { message: 'Not Found' });
   }
 
-  /** Installs the fake on a Playwright page (or browser context). */
+  /** Installs the fake on a Playwright page (or browser context). `delay(url)` can slow answers down. */
   async install(target) {
     await target.route('https://api.github.com/**', async (route) => {
       const request = route.request();
       const response = this.handle({ method: request.method(), url: request.url(), headers: request.headers() });
-      await route.fulfill(response);
+      const wait = this.delay?.(request.url()) ?? 0;
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      await route.fulfill(response).catch(() => {}); // the page may be gone by then
     });
   }
 }

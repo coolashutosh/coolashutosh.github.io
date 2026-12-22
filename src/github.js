@@ -19,6 +19,11 @@ export class NotFoundError extends GitHubError {
   name = 'NotFoundError';
 }
 
+/** GitHub answers 409 to git database calls on a repository with no commits yet. */
+export class EmptyRepositoryError extends NotFoundError {
+  name = 'EmptyRepositoryError';
+}
+
 export class RateLimitError extends GitHubError {
   name = 'RateLimitError';
 
@@ -62,6 +67,7 @@ export class GitHub {
       throw new RateLimitError('GitHub rate limit reached for this token.', response.status, reset || null);
     }
     if (response.status === 404) throw new NotFoundError('Not found, or this token cannot see it.', 404);
+    if (response.status === 409) throw new EmptyRepositoryError('The repository is empty.', 409);
     if (response.status === 403) {
       throw new GitHubError('GitHub refused access. The token may still be waiting for approval.', 403);
     }

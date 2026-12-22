@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { expect, test } from '@playwright/test';
@@ -74,7 +76,14 @@ test('unlocking shows every photo and video, newest first, with thumbnails', asy
   const titles = await tiles.evaluateAll((nodes) => nodes.map((n) => n.getAttribute('title').split(' \u2014 ')[0]));
   expect(titles).toEqual(aliceItems.map((item) => item.name));
   await expect(page.locator('.month h2').first()).toHaveText('January 2024');
-  await expect(page.locator('.tile.loaded')).toHaveCount(aliceItems.length);
+  await expect(page.locator('.month h2').last()).toHaveText('January 1950');
+  // Thumbnails load as they come near the screen.
+  await tiles.last().scrollIntoViewIfNeeded();
+  await expect(page.locator('.tile.loaded')).toHaveCount(aliceItems.length - 1);
+  const broken = page.locator('.tile.no-thumb');
+  await expect(broken).toHaveCount(1);
+  await expect(broken).toHaveAttribute('title', /^broken\.jpg /);
+  await expect(broken).toContainText('JPG');
   const sizes = await page.locator('.tile img').evaluateAll((imgs) => imgs.map((img) => [img.naturalWidth, img.naturalHeight]));
   for (const [width, height] of sizes) expect(Math.min(width, height)).toBeGreaterThan(100);
   await expect(page.locator('.tile', { hasText: '\u25b6 0:03' })).toHaveCount(1);
@@ -245,4 +254,52 @@ test('rate limits and expired tokens are reported', async ({ page }) => {
   await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('alert')).toContainText('GitHub rejected the token');
   await expect(page.getByLabel('GitHub token')).toBeVisible();
+});
+
+test('an empty thumbnails repository says there are no thumbnails yet', async ({ page }) => {
+  const empty = join(mkdtempSync(join(tmpdir(), 'empty-thumbs-')), 'thumbs.git');
+  execFileSync('git', ['init', '-q', '--bare', empty]);
+  const github = fake();
+  github.repos['takeout-thumbnails'] = empty;
+  await github.install(page);
+  await page.goto('/');
+  await page.getByLabel('GitHub token').fill(TOKEN);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('heading', { name: 'No thumbnails yet' })).toBeVisible();
+});
+
+test('backing out while a passphrase is checked does not open that backup', async ({ page }) => {
+  const github = fake();
+  // Slow down the backup's key files so the person can leave before the check finishes.
+  github.delay = (url) => (url.includes('/takeout-backup/git/blobs/') ? 1500 : 0);
+  await github.install(page);
+  await signIn(page);
+  await page.getByRole('link', { name: 'alice' }).click();
+  await page.getByLabel('Passphrase').fill(fx.passphrases.alice);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await page.getByRole('link', { name: '\u2190 All backups' }).click();
+  await page.getByRole('link', { name: 'bob' }).click();
+  await expect(page.getByRole('heading', { name: 'Unlock bob' })).toBeVisible();
+  await page.waitForTimeout(4000);
+  await expect(page.getByRole('heading', { name: 'Unlock bob' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Alice' })).toHaveCount(0);
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith('photos.key.')))).toEqual([]);
+});
+
+test('signing out while thumbnails download leaves nothing cached', async ({ page }) => {
+  const chunks = execFileSync('git', ['--git-dir', fx.thumbs, 'ls-tree', '-r', 'main', 'bob/chunks'])
+    .toString()
+    .trim()
+    .split('\n')
+    .map((line) => line.split(/\s+/)[2]);
+  const github = fake();
+  github.delay = (url) => (chunks.some((sha) => url.endsWith(sha)) ? 1500 : 0);
+  await github.install(page);
+  await signIn(page);
+  await unlock(page, 'bob', fx.passphrases.bob);
+  await expect(page.locator('.tile')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect(page.getByLabel('GitHub token')).toBeVisible();
+  await page.waitForTimeout(3000);
+  expect(await page.evaluate(() => caches.keys())).not.toContain('photos-cache-v1');
 });
