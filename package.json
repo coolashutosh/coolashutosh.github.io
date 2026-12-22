@@ -1,0 +1,22 @@
+{
+  "name": "coolashutosh-photos",
+  "private": true,
+  "type": "module",
+  "description": "Static photo viewer that decrypts restic backups of Google Takeout in the browser.",
+  "scripts": {
+    "vendor": "node tools/vendor/build.mjs",
+    "test": "node --test tests/unit/",
+    "e2e": "playwright test",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@noble/ciphers": "2.5.0",
+    "@noble/hashes": "2.5.1",
+    "@playwright/test": "1.66.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "fzstd": "0.1.1",
+    "globals": "17.15.1"
+  }
+}
