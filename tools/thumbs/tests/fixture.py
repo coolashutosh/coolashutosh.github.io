@@ -301,11 +301,12 @@ def build_thumbnails(out: Path) -> None:
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    with_thumbnails = "--with-thumbnails" in args
-    paths = [arg for arg in args if arg != "--with-thumbnails"]
+    flags = {"--with-thumbnails", "--thumbnails-only"}
+    paths = [arg for arg in args if arg not in flags]
     if len(paths) != 1:
-        sys.exit("usage: fixture.py OUT_DIR [--with-thumbnails]")
+        sys.exit("usage: fixture.py OUT_DIR [--with-thumbnails | --thumbnails-only]")
     target = Path(paths[0]).resolve()
-    build_fixture(target)
-    if with_thumbnails:
+    if "--thumbnails-only" not in args:
+        build_fixture(target)
+    if "--with-thumbnails" in args or "--thumbnails-only" in args:
         build_thumbnails(target)
