@@ -82,6 +82,24 @@ def fetch_backup_branch(url: str, branch: str, dest: Path) -> str:
     return git("-C", dest, "rev-parse", ref, capture=True)
 
 
+def check_download_space(dest: Path, commit: str) -> None:
+    """Refuse to start a download that cannot fit: git keeps each file twice (objects and checkout)."""
+    listing = git("-C", dest, "ls-tree", "-r", "-l", commit, capture=True)
+    missing = 0
+    for line in listing.splitlines():
+        meta, _, path = line.partition("\t")
+        fields = meta.split()
+        if len(fields) == 4 and fields[1] == "blob" and fields[3].isdigit() and not (dest / path).is_file():
+            missing += int(fields[3])
+    needed = 2 * missing + (1 << 30)
+    free = shutil.disk_usage(dest).free
+    if free < needed:
+        raise UsageError(
+            f"{dest} has {free / 1e9:.1f} GB free but the download needs about {needed / 1e9:.1f} GB; "
+            "pass --workdir on a bigger disk, or --restic-repo with a local copy of the backup"
+        )
+
+
 def unlock_from_git(dest: Path, commit: str, passphrase: str) -> restic.Key:
     """Open the master key from the branch's key files before downloading anything else."""
     names = git("-C", dest, "ls-tree", "--name-only", f"{commit}:keys", capture=True).split()
@@ -158,6 +176,7 @@ def build_command(args: argparse.Namespace) -> int:
         commit = fetch_backup_branch(args.backup_url, branch, dest)
         passphrase = read_passphrase(branch, args.password_file)
         key = unlock_from_git(dest, commit, passphrase)
+        check_download_space(dest, commit)
         _log("Passphrase accepted; downloading the backup (this can take a while)")
         git("-C", dest, "checkout", "-q", "-f", "--detach", commit)
         repo = restic.Repository(dest)
@@ -201,7 +220,7 @@ def parser() -> argparse.ArgumentParser:
     build.add_argument(
         "--workdir",
         default=os.environ.get("TAKEOUT_THUMBS_WORKDIR", "~/.cache/takeout-thumbs"),
-        help="where the backup is downloaded and the thumbnails are built (needs the backup's size free)",
+        help="where the backup is downloaded and the thumbnails are built (needs about twice the branch's size free)",
     )
     build.add_argument("--restic-repo", help="read this local restic repository instead of downloading the branch")
     build.add_argument("--backup-url", default=DEFAULT_BACKUP_URL, help="git URL of the backup repository")

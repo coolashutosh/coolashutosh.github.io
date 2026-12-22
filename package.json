@@ -5,7 +5,7 @@
   "description": "Static photo viewer that decrypts restic backups of Google Takeout in the browser.",
   "scripts": {
     "vendor": "node tools/vendor/build.mjs",
-    "test": "node --test tests/unit/",
+    "test": "node --test \"tests/unit/*.test.mjs\"",
     "e2e": "playwright test",
     "lint": "eslint ."
   },

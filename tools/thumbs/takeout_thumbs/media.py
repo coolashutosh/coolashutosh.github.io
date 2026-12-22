@@ -51,6 +51,7 @@ class MediaInfo:
     thumbnail: bytes
     thumb_width: int
     thumb_height: int
+    codec: str | None = None  # a video's codec as ffprobe names it (h264, hevc, vp9, av1, ...)
 
 
 def _thumb_size(width: int, height: int) -> tuple[int, int]:
@@ -193,4 +194,7 @@ def video_info(path: Path) -> MediaInfo:
         thumb, tw, th = _encode_thumbnail(Image.open(io.BytesIO(png)))
     except Exception as exc:
         raise MediaError(f"cannot encode frame: {exc}") from exc
-    return MediaInfo(width or tw, height or th, taken, duration, thumb, tw, th)
+    codec = stream.get("codec_name")
+    if not isinstance(codec, str):
+        codec = None
+    return MediaInfo(width or tw, height or th, taken, duration, thumb, tw, th, codec)

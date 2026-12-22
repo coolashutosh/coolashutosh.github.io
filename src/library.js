@@ -209,36 +209,40 @@ export class Library {
     return total;
   }
 
-  /** Rebuilds an original file from its blobs; onProgress(loadedBytes, totalBytes). */
+  /**
+   * Rebuilds an original file from its blobs; onProgress(loadedBytes, totalBytes).
+   * Each pack's blobs are decrypted as soon as it arrives and the pack is let go, so a long
+   * video never holds all of its packs in memory at once.
+   */
   async assemble(record, { onProgress = () => {}, signal } = {}) {
-    const packIds = [...new Set(record.blobs.map(([pack]) => this.catalog.packs[pack]))];
-    const total = await this.#pending(packIds);
+    const wanted = new Map(); // pack id -> [[part index, offset, length, uncompressed, blob id]]
+    record.blobs.forEach(([pack, offset, length, uncompressed, blobId], part) => {
+      const packId = this.catalog.packs[pack];
+      if (!wanted.has(packId)) wanted.set(packId, []);
+      wanted.get(packId).push([part, offset, length, uncompressed, blobId]);
+    });
+    const total = await this.#pending(wanted.keys());
     let loaded = 0;
     onProgress(0, total);
-    const packs = new Map();
-    const queue = [...packIds];
+    const parts = new Array(record.blobs.length);
+    const queue = [...wanted.keys()];
     const worker = async () => {
       while (queue.length) {
         const packId = queue.shift();
-        packs.set(
+        const bytes = await this.#pack(
           packId,
-          await this.#pack(
-            packId,
-            (delta) => {
-              loaded += delta;
-              onProgress(loaded, total);
-            },
-            signal,
-          ),
+          (delta) => {
+            loaded += delta;
+            onProgress(loaded, total);
+          },
+          signal,
         );
+        for (const [part, offset, length, uncompressed, blobId] of wanted.get(packId)) {
+          parts[part] = await openBlob(this.key, bytes.subarray(offset, offset + length), uncompressed, blobId);
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.min(PARALLEL_DOWNLOADS, queue.length) }, worker));
-    const parts = [];
-    for (const [pack, offset, length, uncompressed, blobId] of record.blobs) {
-      const bytes = packs.get(this.catalog.packs[pack]);
-      parts.push(await openBlob(this.key, bytes.subarray(offset, offset + length), uncompressed, blobId));
-    }
     return new Blob(parts, { type: record.mime });
   }
 

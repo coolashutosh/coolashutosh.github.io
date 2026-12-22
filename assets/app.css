@@ -319,7 +319,7 @@ select {
   inset: 0;
   z-index: 10;
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
   background: #000;
 }
 
@@ -367,7 +367,9 @@ select {
   position: relative;
   min-height: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
+  overflow: hidden;
   touch-action: pan-y;
 }
 
@@ -387,15 +389,28 @@ select {
 .lb-preview {
   filter: blur(6px);
   opacity: 0.6;
+  pointer-events: none;
 }
 
+/* Above the blurred preview, which paints in its own layer. */
 .lb-error {
+  position: relative;
+  z-index: 1;
   max-width: 28rem;
   padding: 1rem;
   text-align: center;
   color: var(--error);
   background: rgb(0 0 0 / 70%);
   border-radius: 8px;
+}
+
+.lb-error p {
+  margin: 0;
+}
+
+.lb-error .row {
+  justify-content: center;
+  margin-top: 0.9rem;
 }
 
 .lightbox .nav {
@@ -474,6 +489,16 @@ select {
 @media (max-width: 600px) {
   :root {
     --tile: 96px;
+  }
+
+  .filters .chips {
+    flex: 1 0 100%;
+  }
+
+  .filters select,
+  .filters input {
+    min-width: 0;
+    flex: 1 1 40%;
   }
 
   .topbar .summary {

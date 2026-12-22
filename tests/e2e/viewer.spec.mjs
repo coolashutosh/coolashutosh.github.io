@@ -150,6 +150,41 @@ test('videos play and motion photos play their clip', async ({ page }) => {
   await expect.poll(() => clip.evaluate((v) => v.readyState)).toBeGreaterThanOrEqual(1);
 });
 
+test('videos the browser cannot decode offer a download instead of fetching them', async ({ page }) => {
+  const github = fake();
+  await github.install(page);
+  await page.addInitScript(() => {
+    const original = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (type) {
+      return type.includes('avc1') ? '' : original.call(this, type);
+    };
+  });
+  await signIn(page);
+  await unlock(page, 'alice', fx.passphrases.alice);
+  await page.getByRole('button', { name: 'Videos' }).click();
+  const before = github.blobRequests('takeout-backup');
+  await page.locator('.tile').first().click();
+  await expect(page.locator('.lb-error')).toContainText('cannot play H.264 videos');
+  expect(github.blobRequests('takeout-backup')).toBe(before);
+
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('VID_20231111_190000.mp4');
+  expect(sha256(readFileSync(await file.path()))).toBe(sha256(readFileSync(join(staging, 'Photos from 2023', 'VID_20231111_190000.mp4'))));
+  await page.getByRole('button', { name: 'Try anyway' }).click();
+  await expect(page.locator('video.lb-full')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.getByRole('button', { name: 'All' }).click();
+  await page.locator('.tile[title^="PXL_20231225_080000123.MP.jpg"]').click();
+  await expect(page.locator('img.lb-full')).toBeVisible();
+  await page.getByRole('button', { name: 'Play motion' }).click();
+  await expect(page.locator('.lb-error')).toContainText('cannot play H.264 motion clips');
+  await page.getByRole('button', { name: 'Try anyway' }).click();
+  await expect(page.locator('video.motion')).toBeVisible();
+});
+
 test('a deep link opens after unlocking, and reloads reuse the session and cache', async ({ page }) => {
   const github = fake();
   await github.install(page);

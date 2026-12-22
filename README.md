@@ -29,7 +29,10 @@ What stays where:
 - Downloaded files are cached in the browser still encrypted. *Sign out* deletes the token,
   the keys and the cache.
 - Opening a photo downloads the 16 MB pack file that holds it; neighbouring photos are usually
-  in the same pack, so they open instantly afterwards.
+  in the same pack, so they open instantly afterwards. A video plays once all of it has
+  downloaded.
+- Phones record most videos and motion clips in HEVC (H.265). Safari plays them, and so does
+  Chrome on devices with HEVC hardware; elsewhere the viewer says so and offers the download.
 
 ## Building thumbnails (owner)
 
@@ -41,10 +44,12 @@ set_git personal        # git must use the SSH key of an organization owner
 scripts/build-thumbnails.sh BRANCH --workdir /path/with/free/space
 ```
 
-- Needs `uv`, `git`, `ffmpeg` and `ffprobe` on `PATH`, and free space in the work dir about the
-  size of the branch.
-- `--restic-repo DIR` reads a local copy of the restic repository instead of downloading the
-  branch (for example the `repo` folder of the work dir that made the backup).
+- Needs `uv`, `git`, `ffmpeg` and `ffprobe` on `PATH`, and free space in the work dir of about
+  twice the branch's size (git keeps the download and the checkout). It checks before
+  downloading.
+- Right after a backup, `--restic-repo DIR` reads the restic repository the backup just wrote
+  (the `repo` folder of its work dir) instead of downloading the branch again, and needs no
+  extra space.
 - `--title "Name"` sets the name the viewer shows. Re-running reuses existing thumbnails, so a
   later run only processes new files; `--rebuild` regenerates everything.
 - `scripts/build-thumbnails.sh --help` lists every option.

@@ -291,6 +291,7 @@ def reuse_previous(entries: dict[str, Entry], previous: dict[str, Any] | None, f
             thumbnail=b"",
             thumb_width=int(tw),
             thumb_height=int(th),
+            codec=record.get("codec"),
         )
         entry.thumb = (chunk, int(offset), int(length))
         reused += 1
@@ -425,6 +426,8 @@ def build_catalog(
             out["dur"] = info.duration
         if info and info.taken:
             out["mt"] = info.taken
+        if info and info.codec:
+            out["codec"] = info.codec
         return out
 
     items: list[dict[str, Any]] = []

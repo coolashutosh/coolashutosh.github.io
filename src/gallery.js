@@ -3,6 +3,22 @@ import { formatBytes, formatDate, formatDuration, formatMonth, h } from './dom.j
 
 const KIND_LABELS = { all: 'All', photo: 'Photos', video: 'Videos' };
 
+// Codec strings for canPlayType, for the codecs phones and cameras record (names as ffprobe gives them).
+const CODEC_TYPES = {
+  h264: 'video/mp4; codecs="avc1.640028"',
+  hevc: 'video/mp4; codecs="hvc1.1.6.L120.90"',
+  vp9: 'video/webm; codecs="vp09.00.10.08"',
+  av1: 'video/mp4; codecs="av01.0.08M.08"',
+  mpeg4: 'video/mp4; codecs="mp4v.20.8"',
+};
+const CODEC_NAMES = { h264: 'H.264', hevc: 'HEVC (H.265)', vp9: 'VP9', av1: 'AV1', mpeg4: 'MPEG-4' };
+
+/** False only when the browser says it cannot decode the video's codec. */
+function canPlay(record) {
+  const type = CODEC_TYPES[record.codec];
+  return !type || document.createElement('video').canPlayType(type) !== '';
+}
+
 function matches(item, { kind, album, query }) {
   if (kind !== 'all' && item.kind !== kind) return false;
   if (album !== '' && !(item.albums ?? []).includes(Number(album))) return false;
@@ -289,11 +305,24 @@ class Lightbox {
     this.prevButton.hidden = !this.gallery.neighbour(item, -1);
     this.nextButton.hidden = !this.gallery.neighbour(item, 1);
     this.original = null;
+    this.progress.hidden = true;
     const preview = h('img', { class: 'lb-preview', alt: '' });
     this.stage.replaceChildren(preview);
     lib.thumbnailUrl(item).then((url) => {
       if (url && this.item === item) preview.src = url;
     }, () => {});
+    if (item.kind === 'video' && !canPlay(item)) {
+      this.stage.append(
+        this.#unplayable(item, 'video', () => this.#load(item, controller)),
+      );
+      return;
+    }
+    await this.#load(item, controller);
+  }
+
+  async #load(item, controller) {
+    const lib = this.gallery.library;
+    this.stage.querySelector('.lb-error')?.remove();
     this.#setProgress(0, 0);
     try {
       const blob = await lib.assemble(item, {
@@ -305,12 +334,30 @@ class Lightbox {
       const url = URL.createObjectURL(blob);
       this.urls.push(url);
       this.progress.hidden = true;
-      this.stage.replaceChildren(item.kind === 'video' ? this.#video(url, item) : this.#image(url, item));
+      const poster = this.stage.querySelector('.lb-preview')?.src;
+      this.stage.replaceChildren(item.kind === 'video' ? this.#video(url, item, poster) : this.#image(url, item));
     } catch (err) {
       if (err?.name === 'AbortError' || this.item !== item) return;
       this.progress.hidden = true;
       this.stage.append(h('p', { class: 'lb-error' }, `Could not open this file: ${err.message}`));
     }
+  }
+
+  /** A note that the browser cannot decode this video, with a way to try anyway or download it. */
+  #unplayable(record, what, tryAnyway) {
+    const codec = CODEC_NAMES[record.codec] ?? record.codec;
+    const note = h(
+      'div',
+      { class: 'lb-error' },
+      h('p', {}, `This browser cannot play ${codec} ${what}s. Download it to watch it, or try anyway.`),
+      h(
+        'div',
+        { class: 'row' },
+        h('button', { type: 'button', onClick: () => { note.remove(); tryAnyway(); }, text: 'Try anyway' }),
+        h('button', { type: 'button', onClick: () => this.#download(record), text: 'Download' }),
+      ),
+    );
+    return note;
   }
 
   #image(url, item) {
@@ -322,20 +369,25 @@ class Lightbox {
     return img;
   }
 
-  #video(url, item) {
-    const video = h('video', { class: 'lb-full', src: url, controls: true, autoplay: true, playsInline: true });
+  #video(url, item, poster) {
+    const video = h('video', { class: 'lb-full', src: url, poster, controls: true, autoplay: true, playsInline: true });
     video.addEventListener('error', () => {
       video.replaceWith(h('p', { class: 'lb-error' }, `This browser cannot play ${item.name}. Use the download button to save it.`));
     });
     return video;
   }
 
-  async #playMotion() {
+  async #playMotion({ force = false } = {}) {
     const item = this.item;
     if (!item?.motion) return;
     const existing = this.stage.querySelector('video.motion');
     if (existing) {
       existing.remove();
+      return;
+    }
+    this.stage.querySelector('.lb-error')?.remove();
+    if (!force && !canPlay(item.motion)) {
+      this.stage.append(this.#unplayable(item.motion, 'motion clip', () => this.#playMotion({ force: true })));
       return;
     }
     try {
@@ -344,8 +396,13 @@ class Lightbox {
       this.progress.hidden = true;
       const url = URL.createObjectURL(blob);
       this.urls.push(url);
-      this.stage.append(h('video', { class: 'lb-full motion', src: url, autoplay: true, loop: true, muted: true, playsInline: true }));
+      const clip = h('video', { class: 'lb-full motion', src: url, autoplay: true, loop: true, muted: true, playsInline: true });
+      clip.addEventListener('error', () => {
+        clip.replaceWith(h('p', { class: 'lb-error' }, 'This browser cannot play the motion clip.'));
+      });
+      this.stage.append(clip);
     } catch (err) {
+      if (this.item !== item) return;
       this.progress.hidden = true;
       this.stage.append(h('p', { class: 'lb-error' }, `Could not play the motion clip: ${err.message}`));
     }
@@ -395,13 +452,19 @@ class Lightbox {
     );
   }
 
-  async #download() {
-    const item = this.item;
-    if (!item) return;
-    const blob = this.original ?? (await this.gallery.library.assemble(item, { onProgress: (l, t) => this.#setProgress(l, t) }));
+  async #download(record = this.item) {
+    if (!record) return;
+    let blob = record === this.item ? this.original : null;
+    try {
+      blob ??= await this.gallery.library.assemble(record, { onProgress: (l, t) => this.#setProgress(l, t) });
+    } catch (err) {
+      this.progress.hidden = true;
+      this.stage.append(h('p', { class: 'lb-error' }, `Could not download this file: ${err.message}`));
+      return;
+    }
     this.progress.hidden = true;
     const url = URL.createObjectURL(blob);
-    const link = h('a', { href: url, download: item.name, hidden: true });
+    const link = h('a', { href: url, download: record.name, hidden: true });
     document.body.append(link);
     link.click();
     link.remove();

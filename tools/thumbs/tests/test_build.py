@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -87,6 +88,9 @@ def test_items_match_the_export(built: dict[str, Any], fixture_info: dict[str, A
     assert beach["geo"] == [36.6, -121.9]
     video = next(item for item in items if item["kind"] == "video")
     assert 2.5 < video["dur"] < 3.5
+    assert video["codec"] == "h264"
+    assert next(item for item in items if "motion" in item)["motion"]["codec"] == "h264"
+    assert "codec" not in beach
     assert len({pack for pack, *_ in video["blobs"]}) >= 2, "the big video should span several packs"
     assert catalog["failed"] == []
     assert catalog["title"] == "alice"
@@ -172,6 +176,18 @@ def test_wrong_passphrase_publishes_nothing(fixture_info: dict[str, Any], tmp_pa
     assert _build(fixture_info, tmp_path, thumbs, "alice", fixture_info["passphrases"]["bob"]) == 2
     assert _git("--git-dir", thumbs, "for-each-ref") == ""
     assert not (tmp_path / "w" / "backup-alice" / "config").exists(), "nothing is downloaded before unlocking"
+
+
+def test_a_download_that_cannot_fit_is_refused(
+    fixture_info: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    thumbs = tmp_path / "thumbs.git"
+    _git("init", "-q", "--bare", "-b", "main", thumbs)
+    nearly_full = shutil.disk_usage(tmp_path)._replace(free=1 << 20)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: nearly_full)
+    assert _build(fixture_info, tmp_path, thumbs, "alice", fixture_info["passphrases"]["alice"]) == 1
+    assert not (tmp_path / "w" / "backup-alice" / "config").exists(), "nothing is downloaded"
+    assert _git("--git-dir", thumbs, "for-each-ref") == ""
 
 
 def test_missing_branch_is_reported(fixture_info: dict[str, Any], tmp_path: Path) -> None:
