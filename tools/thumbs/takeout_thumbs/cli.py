@@ -28,7 +28,7 @@ def _log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-def git(*args: str | Path, capture: bool = False, check: bool = True) -> str:
+def git(*args: str | Path, capture: bool = False, check: bool = True, env: dict[str, str] | None = None) -> str:
     """Run git without a terminal on stdin, so ssh can never eat the user's typed input."""
     proc = subprocess.run(
         ["git", *(str(arg) for arg in args)],
@@ -36,6 +36,7 @@ def git(*args: str | Path, capture: bool = False, check: bool = True) -> str:
         stdout=subprocess.PIPE if capture else None,
         stderr=subprocess.PIPE if capture else None,
         check=False,
+        env=env,
     )
     if check and proc.returncode != 0:
         detail = proc.stderr.decode(errors="replace").strip() if capture and proc.stderr else ""
@@ -144,7 +145,10 @@ def commit_and_push(dest: Path, branch: str, push: bool) -> bool:
     identity: list[str] = []
     if not git("-C", dest, "config", "user.email", capture=True, check=False):
         identity = ["-c", "user.name=takeout-thumbs", "-c", "user.email=takeout-thumbs@users.noreply.github.com"]
-    git(*identity, "-C", dest, "commit", "-q", "-m", f"Update thumbnails for {branch}")
+    # The builder pushes (or, with --no-push, does not) itself: keep commit hooks that push on their own,
+    # such as an automatic checkpoint push, out of it.
+    quiet_hooks = {**os.environ, "GIT_AUTOPUSH_DISABLE": "1"}
+    git(*identity, "-C", dest, "commit", "-q", "-m", f"Update thumbnails for {branch}", env=quiet_hooks)
     if not push:
         return True
     for attempt in range(3):
@@ -156,7 +160,7 @@ def commit_and_push(dest: Path, branch: str, push: bool) -> bool:
         if result.returncode == 0:
             return True
         if attempt < 2:  # someone else pushed another branch's thumbnails meanwhile
-            git(*identity, "-C", dest, "pull", "-q", "--rebase", "origin", THUMBS_BRANCH)
+            git(*identity, "-C", dest, "pull", "-q", "--rebase", "origin", THUMBS_BRANCH, env=quiet_hooks)
     raise UsageError("could not push the thumbnails; run the command again")
 
 

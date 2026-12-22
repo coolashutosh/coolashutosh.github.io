@@ -367,3 +367,31 @@ def test_password_file_is_read_like_restic(fixture_info: dict[str, Any], tmp_pat
         ]
     )
     assert code == 0
+
+
+def test_no_push_keeps_auto_pushing_commit_hooks_quiet(
+    fixture_info: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A post-commit hook that pushes on its own (as on the owner's pods) must not publish a --no-push run."""
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    seen = tmp_path / "hook-saw"
+    hook = hooks / "post-commit"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'echo "${{GIT_AUTOPUSH_DISABLE:-unset}}" >> "{seen}"\n'
+        '[ -n "${GIT_AUTOPUSH_DISABLE:-}" ] || git push -q origin HEAD 2>/dev/null\n'
+    )
+    hook.chmod(0o755)
+    config = tmp_path / "gitconfig"
+    config.write_text(f"[core]\n\thooksPath = {hooks}\n[user]\n\tname = Owner\n\temail = owner@example.com\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    thumbs = tmp_path / "thumbs.git"
+    _git("init", "-q", "--bare", "-b", "main", thumbs)
+    repo = Path(fixture_info["repos"]["bob"])
+    passphrase = fixture_info["passphrases"]["bob"]
+    assert _local_build(repo, thumbs, tmp_path, passphrase, "--title", "First") == 0
+    published = _git("--git-dir", thumbs, "rev-parse", "main")
+    assert _local_build(repo, thumbs, tmp_path, passphrase, "--title", "Second", "--no-push") == 0
+    assert _git("--git-dir", thumbs, "rev-parse", "main") == published, "--no-push published nothing"
+    assert seen.read_text().split() == ["1", "1"]
