@@ -8,6 +8,22 @@ import { decodeFile, decrypt, Key, openBlob, openKeyFile, ResticError, WrongPass
 
 const CATALOG_FORMAT = 1;
 const PARALLEL_DOWNLOADS = 3;
+const CANCEL_GRACE_MS = 1000;
+
+function abortError() {
+  return new DOMException('The download was cancelled.', 'AbortError');
+}
+
+/** Resolves with the promise, or rejects as soon as the signal aborts (the promise keeps running). */
+function whenNotAborted(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
 
 /** Backup branches that have thumbnails: [{ name, size }]. */
 export async function listBranches(gh, cfg) {
@@ -129,29 +145,59 @@ export class Library {
     return file;
   }
 
+  /**
+   * A pack's bytes. Concurrent callers share one download; it is cancelled only when every
+   * caller waiting for it has given up, so stepping to a neighbour in the same pack keeps it.
+   */
   async #pack(packId, onBytes, signal) {
-    if (!this.#packs.has(packId)) {
-      const load = (async () => {
+    let download = this.#packs.get(packId);
+    if (!download) {
+      const controller = new AbortController();
+      const listeners = new Set();
+      const promise = (async () => {
         let bytes = await this.cache.get('pack', packId);
         if (!bytes) {
           const file = this.#packFile(packId);
-          let reported = 0;
           bytes = await this.gh.blob(this.cfg.owner, this.cfg.backupRepo, file.sha, {
             size: file.size,
-            signal,
+            signal: controller.signal,
             onProgress: (loaded) => {
-              onBytes(loaded - reported);
-              reported = loaded;
+              for (const listener of listeners) listener(loaded);
             },
           });
           await this.cache.put('pack', packId, bytes);
         }
         return bytes;
       })();
-      this.#packs.set(packId, load);
-      load.finally(() => this.#packs.delete(packId)).catch(() => {});
+      download = { promise, controller, listeners, waiters: 0 };
+      this.#packs.set(packId, download);
+      const current = download;
+      promise
+        .finally(() => {
+          if (this.#packs.get(packId) === current) this.#packs.delete(packId);
+        })
+        .catch(() => {});
     }
-    return this.#packs.get(packId);
+    let reported = 0;
+    const listener = (loaded) => {
+      onBytes(loaded - reported);
+      reported = loaded;
+    };
+    download.listeners.add(listener);
+    download.waiters += 1;
+    try {
+      return await whenNotAborted(download.promise, signal);
+    } finally {
+      download.listeners.delete(listener);
+      download.waiters -= 1;
+      if (download.waiters === 0) {
+        // Give a caller that is about to ask for the same pack a moment to join before cancelling.
+        const idle = download;
+        setTimeout(() => {
+          if (idle.waiters === 0) idle.controller.abort();
+        }, CANCEL_GRACE_MS);
+      }
+    }
   }
 
   /** The bytes still to download to open these blobs, for progress reporting. */
