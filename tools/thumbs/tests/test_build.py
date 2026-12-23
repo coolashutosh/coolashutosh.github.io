@@ -395,3 +395,21 @@ def test_no_push_keeps_auto_pushing_commit_hooks_quiet(
     assert _local_build(repo, thumbs, tmp_path, passphrase, "--title", "Second", "--no-push") == 0
     assert _git("--git-dir", thumbs, "rev-parse", "main") == published, "--no-push published nothing"
     assert seen.read_text().split() == ["1", "1"]
+
+
+def test_the_downloaded_backup_is_never_changed(fixture_info: dict[str, Any], tmp_path: Path) -> None:
+    backup = Path(fixture_info["backup"])
+    before = _git("--git-dir", backup, "for-each-ref", "--format=%(refname) %(objectname)")
+    thumbs = tmp_path / "thumbs.git"
+    _git("init", "-q", "--bare", "-b", "main", thumbs)
+    assert _build(fixture_info, tmp_path, thumbs, "bob", fixture_info["passphrases"]["bob"]) == 0
+    copy = tmp_path / "w" / "backup-bob"
+    assert _git("-C", copy, "config", "remote.origin.pushurl") == cli.READ_ONLY_PUSH_URL
+    probe = subprocess.run(
+        ["git", "-C", str(copy), "push", "origin", "HEAD:refs/heads/should-never-exist"],
+        capture_output=True,
+        env={**os.environ, "GIT_AUTOPUSH_DISABLE": "1"},
+        check=False,
+    )
+    assert probe.returncode != 0, "a push from the downloaded copy fails"
+    assert _git("--git-dir", backup, "for-each-ref", "--format=%(refname) %(objectname)") == before

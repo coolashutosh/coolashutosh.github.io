@@ -17,6 +17,8 @@ from takeout_thumbs.build import build_catalog
 DEFAULT_BACKUP_URL = "git@github.com:coolashutosh/takeout-backup.git"
 DEFAULT_THUMBS_URL = "git@github.com:coolashutosh/takeout-thumbnails.git"
 THUMBS_BRANCH = "main"
+# The downloaded backup is only read. A push URL git cannot use makes any push from that copy fail.
+READ_ONLY_PUSH_URL = "this-backup-copy-is-read-only"
 _BRANCH = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 
 
@@ -80,6 +82,7 @@ def fetch_backup_branch(url: str, branch: str, dest: Path) -> str:
             url,
             dest,
         )
+    git("-C", dest, "config", "remote.origin.pushurl", READ_ONLY_PUSH_URL)
     return git("-C", dest, "rev-parse", ref, capture=True)
 
 
